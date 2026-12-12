@@ -1,5 +1,5 @@
 name: record
-run-name: "녹음 ${{ inputs.session_id }} ${{ inputs.title }}"
+run-name: "녹음 ${{ inputs.session_id }}"
 
 on:
   workflow_dispatch:
@@ -38,10 +38,16 @@ on:
         required: false
         type: string
         default: ""
+      min_minutes:
+        description: "정상으로 보는 최소 녹음 길이(분). 이보다 짧으면 실행을 실패로 끝내 알림이 간다 (선택, 쓰지 않으면 아무것도 입력하지 않음 → 리포 변수 MIN_MINUTES, 그것도 없으면 30)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
   actions: read
+  issues: write
 
 # 동시에 1건만 녹음한다. 진행 중인 녹음은 취소하지 않는다.
 concurrency:
@@ -60,6 +66,7 @@ jobs:
       LIVE_URL: ${{ inputs.live_url || vars.LIVE_URL }}
       WAIT_MINUTES: ${{ inputs.wait_minutes || '0' }}
       MAX_MINUTES: ${{ inputs.max_minutes || vars.MAX_MINUTES || '120' }}
+      MIN_MINUTES: ${{ inputs.min_minutes || vars.MIN_MINUTES || '30' }}
       YTDLP_FORMAT: ${{ vars.YTDLP_FORMAT || 'bestaudio/best' }}
       YTDLP_EXTRA_ARGS: ${{ vars.YTDLP_EXTRA_ARGS }}
       OUT: out.mp3
@@ -70,19 +77,39 @@ jobs:
         with:
           python-version: "3.13"
 
-      # yt-dlp 의 유튜브 추출에 JS 런타임이 필요하다.
+      # yt-dlp 의 유튜브 추출(JS 챌린지 풀이)에 Deno 가 필요하다. yt-dlp 2026.12.6 은 deno>=2.9.8 을 요구한다.
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: ffmpeg · yt-dlp 설치
+        env:
+          YTDLP_MIN: "2026.12.6"
+          EJS_PIN: "0.9.0"
+          DENO_MIN: "2.9.8"
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          python -m pip install --quiet --upgrade "yt-dlp[default]"
+          # 정식 릴리스만(사전 릴리스 제외). yt-dlp-ejs 는 yt-dlp 가 요구하는 버전으로 고정한다.
+          python -m pip install --quiet --upgrade "yt-dlp[default]>=${YTDLP_MIN}" "yt-dlp-ejs==${EJS_PIN}"
           ffmpeg -version | head -n 1
-          yt-dlp --version
-          deno --version | head -n 1
+
+          verge() { # $1 >= $2 (점으로 나뉜 숫자 버전)
+            [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]
+          }
+          YTDLP_VER="$(yt-dlp --version)"
+          EJS_VER="$(python -c 'from importlib.metadata import version; print(version("yt-dlp-ejs"))')"
+          DENO_VER="$(deno --version | head -n 1 | awk '{print $2}')"
+          echo "yt-dlp ${YTDLP_VER} / yt-dlp-ejs ${EJS_VER} / deno ${DENO_VER}"
+          if ! verge "$YTDLP_VER" "$YTDLP_MIN"; then
+            echo "::error::yt-dlp 가 ${YTDLP_MIN} 이상이어야 합니다. 설치된 버전: ${YTDLP_VER}"; exit 1
+          fi
+          if [ "$EJS_VER" != "$EJS_PIN" ]; then
+            echo "::error::yt-dlp-ejs 가 ${EJS_PIN} 이어야 합니다. 설치된 버전: ${EJS_VER}"; exit 1
+          fi
+          if ! command -v deno >/dev/null || ! verge "$DENO_VER" "$DENO_MIN"; then
+            echo "::error::deno ${DENO_MIN} 이상이 필요합니다. 설치된 버전: ${DENO_VER:-없음}"; exit 1
+          fi
 
       - name: 입력 확인 · 키 준비
         run: |
@@ -110,6 +137,10 @@ jobs:
             echo "::error::wait_minutes 값이 올바르지 않습니다: $WAIT_MINUTES"
             exit 1
           fi
+          if ! [[ "$MIN_MINUTES" =~ ^[0-9]+$ ]]; then
+            echo "::error::min_minutes 값이 올바르지 않습니다: $MIN_MINUTES"
+            exit 1
+          fi
           # 업로드 시간을 남기기 위해 대기 + 녹음을 job timeout(360분)보다 짧은 330분으로 제한
           if [ "$WAIT_MINUTES" -gt 180 ]; then
             echo "::warning::wait_minutes 를 180 으로 제한합니다."
@@ -122,6 +153,7 @@ jobs:
           {
             echo "WAIT_MINUTES=$WAIT_MINUTES"
             echo "MAX_MINUTES=$MAX_MINUTES"
+            echo "MIN_MINUTES=$MIN_MINUTES"
             echo "STARTED_AT=$(TZ=Asia/Seoul date +%Y-%m-%dT%H:%M:%S+09:00)"
             echo "KEY_BASE=recordings/$(TZ=Asia/Seoul date +%Y-%m-%d_%H%M)_${SESSION_ID}"
           } >>"$GITHUB_ENV"
@@ -151,6 +183,7 @@ jobs:
 
       # 녹음이 실패·취소돼도 부분 mp3 가 있으면 올린다.
       - name: R2 업로드
+        id: upload
         if: always()
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -180,11 +213,11 @@ jobs:
 
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           BYTES="$(stat -c %s "$OUT")"
-          DURATION="$REC_DURATION"
-          if ! [[ "$DURATION" =~ ^[0-9]+$ ]]; then
-            RAW="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT" 2>/dev/null || true)"
-            DURATION="$(awk -v d="${RAW:-0}" 'BEGIN { printf "%d", d + 0.5 }')"
-          fi
+          # 길이는 항상 ffprobe 로 다시 잰다(러너가 보고한 값과 어긋나면 파일 쪽을 믿는다).
+          RAW="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT" 2>/dev/null || true)"
+          DURATION="$(awk -v d="${RAW:-0}" 'BEGIN { printf "%d", d + 0.5 }')"
+          if ! [[ "$DURATION" =~ ^[0-9]+$ ]]; then DURATION="${REC_DURATION:-0}"; fi
+          echo "duration_sec=$DURATION" >>"$GITHUB_OUTPUT"
           if [ "$REC_OUTCOME" = "success" ]; then STATUS=complete; else STATUS=partial; fi
 
           # S3 메타데이터는 ASCII 만 허용 → 제목은 퍼센트 인코딩(앞 100자)
@@ -225,7 +258,7 @@ jobs:
           {
             echo "### 업로드 완료 ($STATUS)"
             echo "- 키: \`${KEY_BASE}.mp3\`"
-            echo "- 길이: ${DURATION}초, 용량: ${BYTES} bytes"
+            echo "- 길이: ${DURATION}초($((DURATION / 60))분), 용량: ${BYTES} bytes, 종료 사유: ${REC_STOP_REASON:-?}"
           } >>"$GITHUB_STEP_SUMMARY"
 
       # 진행 상태 파일은 이 실행의 것일 때만 지운다(성공·실패·취소 모두).
@@ -255,3 +288,55 @@ jobs:
           else
             echo "상태 파일이 다른 세션의 것이라 그대로 둡니다."
           fi
+
+      # 녹음 길이 판정: 기준보다 짧거나 데이터가 없으면 실행을 실패로 끝낸다(알림이 가도록).
+      # 관리자가 [녹음 종료]로 직접 멈춘 경우(stop_signal)는 길이가 짧아도 정상으로 본다.
+      - name: 녹음 길이 판정
+        if: always()
+        env:
+          REC_OUTCOME: ${{ steps.rec.outcome }}
+          REC_STOP_REASON: ${{ steps.rec.outputs.stop_reason }}
+          UPLOAD_DURATION: ${{ steps.upload.outputs.duration_sec }}
+          REC_DURATION: ${{ steps.rec.outputs.duration_sec }}
+        run: |
+          DURATION="${UPLOAD_DURATION:-${REC_DURATION:-0}}"
+          [[ "$DURATION" =~ ^[0-9]+$ ]] || DURATION=0
+          MIN_SEC=$((MIN_MINUTES * 60))
+          echo "길이 ${DURATION}초, 기준 ${MIN_SEC}초, 종료 사유 ${REC_STOP_REASON:-?}, 녹음 단계 ${REC_OUTCOME}"
+          if [ "$REC_OUTCOME" = "cancelled" ]; then
+            echo "취소된 실행입니다."; exit 0
+          fi
+          if [ "$REC_OUTCOME" != "success" ]; then
+            echo "::error::녹음 단계가 실패했습니다(사유: ${REC_STOP_REASON:-?}, 길이 ${DURATION}초). 위 녹음 단계 로그의 yt-dlp 오류를 확인하세요."
+            exit 1
+          fi
+          if [ "$REC_STOP_REASON" = "stop_signal" ]; then
+            echo "관리자가 직접 종료한 녹음이라 길이 기준을 적용하지 않습니다."; exit 0
+          fi
+          if [ "$DURATION" -lt "$MIN_SEC" ]; then
+            echo "::error::녹음 길이가 기준보다 짧습니다: ${DURATION}초 < ${MIN_SEC}초 (사유: ${REC_STOP_REASON:-?}). 방송이 일찍 끊겼거나 스트림 수신이 막혔을 수 있습니다."
+            exit 1
+          fi
+          echo "정상 길이입니다."
+
+      # 실패하면 이슈를 하나 만든다 → 저장소 소유자에게 GitHub 알림(이메일)이 간다.
+      # 공개 저장소이므로 제목·사유·실행 링크만 적고, 설교 제목·주소·개인정보는 넣지 않는다.
+      - name: 실패 알림(이슈 생성)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REC_STOP_REASON: ${{ steps.rec.outputs.stop_reason }}
+          REC_HINT: ${{ steps.rec.outputs.error_hint }}
+          UPLOAD_DURATION: ${{ steps.upload.outputs.duration_sec }}
+        run: |
+          REASON="${REC_STOP_REASON:-준비 단계 실패}"
+          [ -n "$REC_HINT" ] && REASON="${REASON} / ${REC_HINT}"
+          DURATION="${UPLOAD_DURATION:-0}"
+          WHEN="$(TZ=Asia/Seoul date +%Y-%m-%d\ %H:%M)"
+          TITLE="녹음 실패: ${SESSION_ID} (${REASON})"
+          BODY="$(printf -- '- 시각: %s (KST)\n- 세션: %s\n- 종료 사유: %s\n- 녹음 길이: %s초 (기준 %s분)\n- 실행 로그: %s\n\n로그의 녹음 단계에서 yt-dlp 오류 문구(HTTP Error 403, No video formats found, 봇 확인 요구 등)를 확인하세요. 쿠키(YT_COOKIES) 만료면 다시 내보내 등록합니다.' \
+            "$WHEN" "$SESSION_ID" "$REASON" "$DURATION" "$MIN_MINUTES" "$RUN_URL")"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label "녹음실패" \
+            || gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" \
+            || echo "::warning::실패 이슈를 만들지 못했습니다(이슈 기능 꺼짐 또는 권한 부족)."

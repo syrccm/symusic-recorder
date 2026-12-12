@@ -301,3 +301,11 @@ yt-dlp 로그에 `Sign in to confirm you're not a bot` 등이 보이고 녹음�
 
 - 러너의 yt-dlp 는 실행할 때마다 최신판을 받는다.
 - 예약으로 띄운 녹음의 세션 id 는 `r-YYYYMMDD-HHmm-xxxx` 형식이다.
+
+## 녹음 길이 기준과 실패 알림 (2026-12-12)
+
+- 설치 단계에서 yt-dlp 2026.12.6 이상, yt-dlp-ejs 0.9.0, deno 2.9.8 이상인지 확인하고, 맞지 않으면 실행을 멈춥니다.
+- 녹음이 끝나면 mp3 길이를 ffprobe 로 다시 잽니다. 입력 `min_minutes`(비우면 리포 변수 `MIN_MINUTES`, 그것도 없으면 30분)보다 짧거나, 데이터가 없거나, 녹음 단계가 실패하면 워크플로를 실패로 끝냅니다. 관리자가 [녹음 종료]로 직접 멈춘 경우(`stop_signal`)는 길이 기준을 적용하지 않습니다.
+- 실패하면 저장소에 `녹음실패` 이슈가 자동으로 생겨 GitHub 알림이 갑니다. 본문에는 시각·세션 id·종료 사유·오류 유형(`error_hint`)·길이·실행 링크만 적습니다.
+- `error_hint` 값: `bot_check`(로그인 확인 요구 → 쿠키 재등록), `http_403`, `no_formats`(버전·JS 런타임 확인), `live_not_started`, `unavailable`, `js_runtime`.
+- 공개 저장소이므로 실행 이름에는 세션 id 만 씁니다. 제목은 비공개 R2 사이드카에만 저장됩니다.

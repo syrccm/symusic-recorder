@@ -164,8 +164,11 @@ FFMPEG_PID=$!
 # setsid: yt-dlp 와 그 자식(내부 ffmpeg 다운로더)을 별도 프로세스 그룹으로 묶어
 # 그룹 전체에 신호를 보낸다. 자식이 남아 파이프를 붙잡는 일을 막기 위함.
 # R2 자격 증명은 yt-dlp 쪽 프로세스에 넘기지 않는다.
+# yt-dlp 의 표준 오류를 로그로도 내보내고 파일에도 남겨, 끝난 뒤 실패 유형을 판별한다.
+YTDLP_ERR="$TMP/ytdlp.err"
+: >"$YTDLP_ERR"
 env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u GH_TOKEN \
-  setsid yt-dlp --no-progress -f "$YTDLP_FORMAT" "${EXTRA[@]}" -o - -- "$URL" >"$FIFO" &
+  setsid yt-dlp --no-progress -f "$YTDLP_FORMAT" "${EXTRA[@]}" -o - -- "$URL" >"$FIFO" 2> >(tee -a "$YTDLP_ERR" >&2) &
 YTDLP_PID=$!
 
 CANCELLED=0
@@ -242,6 +245,24 @@ if ! wait_exit "$FFMPEG_PID" "$FF_GRACE"; then
 fi
 FF_RC=0
 wait "$FFMPEG_PID" 2>/dev/null || FF_RC=$?
+
+# yt-dlp 오류 유형 판별(알림·요약용 한 줄). 로그에 이미 찍힌 문구만 분류하며 새 정보를 내보내지 않는다.
+ERROR_HINT=""
+if [ -s "$YTDLP_ERR" ]; then
+  if grep -qiE 'confirm you.?re not a bot|Sign in to confirm' "$YTDLP_ERR"; then
+    ERROR_HINT="bot_check"
+  elif grep -qE 'HTTP Error 403' "$YTDLP_ERR"; then
+    ERROR_HINT="http_403"
+  elif grep -qiE 'No video formats found|Requested format is not available' "$YTDLP_ERR"; then
+    ERROR_HINT="no_formats"
+  elif grep -qiE 'This live event will begin|Premieres in' "$YTDLP_ERR"; then
+    ERROR_HINT="live_not_started"
+  elif grep -qiE 'Video unavailable|Private video|This video is (not available|unavailable)' "$YTDLP_ERR"; then
+    ERROR_HINT="unavailable"
+  elif grep -qiE 'n challenge|JS runtime|deno' "$YTDLP_ERR" && grep -qiE 'error|fail|unable' "$YTDLP_ERR"; then
+    ERROR_HINT="js_runtime"
+  fi
+fi
 rm -rf "$TMP"
 
 # ── 결과 ─────────────────────────────────────────────────────────
@@ -252,12 +273,21 @@ if [ "$BYTES" -gt 0 ]; then
   DURATION="$(awk -v d="${RAW:-0}" 'BEGIN { printf "%d", d + 0.5 }')"
 fi
 
-log "결과: duration_sec=$DURATION bytes=$BYTES stop_reason=$REASON (yt-dlp rc=$YT_RC, ffmpeg rc=$FF_RC)"
+log "결과: duration_sec=$DURATION bytes=$BYTES stop_reason=$REASON error_hint=${ERROR_HINT:-없음} (yt-dlp rc=$YT_RC, ffmpeg rc=$FF_RC)"
+case "$ERROR_HINT" in
+  bot_check)        log "판별: 유튜브가 로그인(봇 확인)을 요구했습니다 → YT_COOKIES 를 전용 계정 쿠키로 다시 등록하세요." ;;
+  http_403)         log "판별: HTTP 403 → yt-dlp/yt-dlp-ejs 버전 또는 쿠키·JS 런타임 문제입니다. 설치 단계의 버전 출력을 확인하세요." ;;
+  no_formats)       log "판별: 재생 가능한 포맷을 찾지 못했습니다 → yt-dlp 최신판·deno 인식 여부를 확인하세요." ;;
+  live_not_started) log "판별: 라이브가 아직 시작되지 않았습니다." ;;
+  unavailable)      log "판별: 영상을 볼 수 없는 상태(비공개·삭제·지역 제한)입니다." ;;
+  js_runtime)       log "판별: JS 런타임(deno) 관련 오류로 보입니다." ;;
+esac
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     echo "duration_sec=$DURATION"
     echo "bytes=$BYTES"
     echo "stop_reason=$REASON"
+    echo "error_hint=$ERROR_HINT"
   } >>"$GITHUB_OUTPUT"
 fi
 
