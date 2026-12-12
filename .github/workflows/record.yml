@@ -94,8 +94,12 @@ jobs:
           python -m pip install --quiet --upgrade "yt-dlp[default]>=${YTDLP_MIN}" "yt-dlp-ejs==${EJS_PIN}"
           ffmpeg -version | head -n 1
 
-          verge() { # $1 >= $2 (점으로 나뉜 숫자 버전)
-            [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]
+          # 버전 비교: 각 자리의 앞 0 을 없앤 뒤(2026.12.06 → 2026.12.6) 비교한다.
+          normv() { echo "$1" | awk -F. '{ for (i = 1; i <= NF; i++) $i = $i + 0 } 1' OFS=.; }
+          verge() { # $1 >= $2
+            local a b
+            a="$(normv "$1")"; b="$(normv "$2")"
+            [ "$(printf '%s\n%s\n' "$b" "$a" | sort -V | head -n 1)" = "$b" ]
           }
           YTDLP_VER="$(yt-dlp --version)"
           EJS_VER="$(python -c 'from importlib.metadata import version; print(version("yt-dlp-ejs"))')"
@@ -326,6 +330,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OWNER: ${{ github.repository_owner }}
           REC_STOP_REASON: ${{ steps.rec.outputs.stop_reason }}
           REC_HINT: ${{ steps.rec.outputs.error_hint }}
           UPLOAD_DURATION: ${{ steps.upload.outputs.duration_sec }}
@@ -335,8 +340,8 @@ jobs:
           DURATION="${UPLOAD_DURATION:-0}"
           WHEN="$(TZ=Asia/Seoul date +%Y-%m-%d\ %H:%M)"
           TITLE="녹음 실패: ${SESSION_ID} (${REASON})"
-          BODY="$(printf -- '- 시각: %s (KST)\n- 세션: %s\n- 종료 사유: %s\n- 녹음 길이: %s초 (기준 %s분)\n- 실행 로그: %s\n\n로그의 녹음 단계에서 yt-dlp 오류 문구(HTTP Error 403, No video formats found, 봇 확인 요구 등)를 확인하세요. 쿠키(YT_COOKIES) 만료면 다시 내보내 등록합니다.' \
-            "$WHEN" "$SESSION_ID" "$REASON" "$DURATION" "$MIN_MINUTES" "$RUN_URL")"
+          BODY="$(printf -- '@%s 녹음이 실패했습니다.\n\n- 시각: %s (KST)\n- 세션: %s\n- 종료 사유: %s\n- 녹음 길이: %s초 (기준 %s분)\n- 실행 로그: %s\n\n로그의 녹음 단계에서 yt-dlp 오류 문구(HTTP Error 403, No video formats found, 봇 확인 요구 등)를 확인하세요. 쿠키(YT_COOKIES) 만료면 다시 내보내 등록합니다.' \
+            "$OWNER" "$WHEN" "$SESSION_ID" "$REASON" "$DURATION" "$MIN_MINUTES" "$RUN_URL")"
           gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label "녹음실패" \
             || gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" \
             || echo "::warning::실패 이슈를 만들지 못했습니다(이슈 기능 꺼짐 또는 권한 부족)."
