@@ -263,6 +263,13 @@ if [ -s "$YTDLP_ERR" ]; then
     ERROR_HINT="js_runtime"
   fi
 fi
+# 쿠키 만료는 다른 오류와 함께 나타나므로 따로 덧붙인다(예: live_not_started+cookie_expired).
+if [ -s "$YTDLP_ERR" ] && grep -qiE 'cookies are no longer valid|cookies have (been )?rotated' "$YTDLP_ERR"; then
+  ERROR_HINT="${ERROR_HINT:+${ERROR_HINT}+}cookie_expired"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::warning::YT_COOKIES 쿠키가 만료(회전)되었습니다. 유튜브 전용 계정에서 쿠키를 다시 내보내 등록하세요."
+  fi
+fi
 rm -rf "$TMP"
 
 # ── 결과 ─────────────────────────────────────────────────────────
@@ -281,6 +288,9 @@ case "$ERROR_HINT" in
   live_not_started) log "판별: 라이브가 아직 시작되지 않았습니다." ;;
   unavailable)      log "판별: 영상을 볼 수 없는 상태(비공개·삭제·지역 제한)입니다." ;;
   js_runtime)       log "판별: JS 런타임(deno) 관련 오류로 보입니다." ;;
+esac
+case "$ERROR_HINT" in
+  *cookie_expired*) log "판별: YT_COOKIES 쿠키가 만료되었습니다 → 유튜브 전용 계정에서 쿠키를 다시 내보내 등록하세요." ;;
 esac
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
