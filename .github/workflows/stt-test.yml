@@ -1,0 +1,56 @@
+name: stt-test
+run-name: "받아쓰기 실험 koasr"
+
+# 실험 전용. 이 브랜치에 올릴 때 한 번 돈다(main 에는 합치지 않는다. 녹음 워크플로는 그대로).
+on:
+  push:
+    branches: ["exp/E-symusic-recorder-20261216-1"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stt-test-koasr
+
+jobs:
+  stt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ENGINE: koasr
+      CARD: E-symusic-recorder-20261216-1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: ffmpeg 설치
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+      # R2 비밀값은 받기·올리기 단계에만 준다(남이 만든 엔진이 도는 단계에는 주지 않는다).
+      - name: 엔진·모델 준비
+        run: bash scripts/stt_test.sh prepare
+      - name: 녹음 받기
+        env:
+          SRC_KEY: recordings/2026-11-23_0648_20261123-0710-cookietest.mp3
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: bash scripts/stt_test.sh fetch
+      - name: 받아쓰기
+        run: bash scripts/stt_test.sh run
+      - name: 결과를 R2 에 올리기
+        if: always()
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: bash scripts/stt_test.sh upload
