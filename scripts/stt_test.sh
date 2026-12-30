@@ -57,6 +57,12 @@ prepare() {
 }
 
 fetch() {
+  # 녹음이 없으면 남아 있는 녹음의 이름·크기만 보여 주고 멈춘다(키 이름은 녹음 로그에도 이미 공개돼 있다).
+  if ! aws s3 ls --endpoint-url "https://${R2_ACCOUNT_ID:?}.r2.cloudflarestorage.com" "s3://${R2_BUCKET:?}/${SRC_KEY:?}" >/dev/null; then
+    echo "::error::녹음이 없습니다: ${SRC_KEY}"; echo "남아 있는 녹음:"
+    aws s3 ls --recursive --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" "s3://${R2_BUCKET}/recordings/" | awk '$NF ~ /\.mp3$/ { print $1, $2, $3, $NF }' || true
+    exit 1
+  fi
   s3 "s3://${R2_BUCKET:?}/${SRC_KEY:?}" "$W/in.mp3"
   ffmpeg -v error -y -i "$W/in.mp3" -ar 16000 -ac 1 -c:a pcm_s16le "$W/in.wav"
   python3 "$HERE/stt_split.py" "$W/in.wav" "$W/parts"

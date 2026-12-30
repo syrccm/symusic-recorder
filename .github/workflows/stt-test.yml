@@ -28,8 +28,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg >/dev/null
       # R2 비밀값은 받기·올리기 단계에만 준다(남이 만든 엔진이 도는 단계에는 주지 않는다).
-      - name: 엔진·모델 준비
-        run: bash scripts/stt_test.sh prepare
       - name: 녹음 받기
         env:
           SRC_KEY: recordings/2026-11-23_0648_20261123-0710-cookietest.mp3
@@ -41,6 +39,8 @@ jobs:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: bash scripts/stt_test.sh fetch
+      - name: 엔진·모델 준비
+        run: bash scripts/stt_test.sh prepare
       - name: 받아쓰기
         run: bash scripts/stt_test.sh run
       - name: 결과를 R2 에 올리기
