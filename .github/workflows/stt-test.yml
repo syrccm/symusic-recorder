@@ -1,24 +1,24 @@
 name: stt-test
-run-name: "받아쓰기 예비 시험 koasr"
+run-name: "받아쓰기 예비 시험 tinyasr"
 
 # 실험 전용. 이 브랜치에 올릴 때 한 번 돈다(main 에는 합치지 않는다. 녹음 워크플로는 그대로).
 on:
   push:
-    branches: ["exp/E-symusic-recorder-20261216-1"]
+    branches: ["exp/E-symusic-recorder-20261230-1"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: stt-test-koasr
+  group: stt-test-tinyasr
 
 jobs:
   stt:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      ENGINE: koasr
-      CARD: E-symusic-recorder-20261216-1
+      ENGINE: tinyasr
+      CARD: E-symusic-recorder-20261230-1
       RUN_KIND: fleurs/
     steps:
       - uses: actions/checkout@v4
