@@ -2,7 +2,7 @@
 # 설교 받아쓰기 실험(한 번). 녹음 기능과 무관하며 R2 의 녹음 파일은 읽기만 한다.
 # 공개 저장소이므로 받아쓴 글은 로그·아티팩트에 남기지 않고 R2 experiments/ 에만 올린다.
 #
-#   stt_test.sh prepare | fetch | run | upload      ENGINE=koasr|tstt|longhand  CARD=<카드번호>
+#   stt_test.sh prepare | fetch | sample | run | upload      ENGINE=koasr|tstt|longhand|tinyasr  CARD=<카드번호>
 #
 # R2 비밀값은 fetch·upload 단계에만 준다. 남이 만든 엔진을 빌드·실행하는 prepare·run 은 비밀값 없이 돈다.
 set -euo pipefail
@@ -13,6 +13,7 @@ s3() { aws s3 cp --endpoint-url "https://${R2_ACCOUNT_ID:?}.r2.cloudflarestorage
 
 quiet() { "$@" >>"$W/build.log" 2>&1 || { tail -30 "$W/build.log"; exit 1; }; }
 source_at() { git clone -q "$1" "$W/src"; git -C "$W/src" checkout -q "$2"; }
+source_shallow() { git init -q "$W/src"; git -C "$W/src" fetch -q --depth 1 "$1" "$2"; git -C "$W/src" checkout -q FETCH_HEAD; }   # 모델이 큰 저장소용
 
 # 허깅페이스 저장소를 정해 둔 커밋에서 받고, 그 커밋의 파일 목록에 적힌 해시와 맞는지 본다.
 hf_model() { # 저장소 커밋 폴더
@@ -50,6 +51,16 @@ prepare() {
     ( cd "$W/src" && quiet cargo build --release --locked )
     hf_model CohereLabs/cohere-transcribe-2.0-nano f99c59783033a47d6258fc658ed64b6e5be9c2de "$W/models/nano"
     hf_model CohereLabs/cohere-transcribe-2.0 2562dea0dd1c526a942d5e5c2b53a2af53d8b401 "$W/models/2b" ;;
+  tinyasr)
+    # crates.io 0.1.0 은 GPL 표기라, Apache-2.0 으로 바뀐 저장소 커밋을 쓴다. 외부 부품 0개.
+    source_shallow https://github.com/dkaraush/tinyasr c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+    m="$W/src/models"
+    printf '%s  %s\n' 90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0 "$m/ko.tzf.gz" \
+      4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13 "$m/silero_vad.onnx.gz" | sha256sum -c --quiet
+    gunzip -c "$m/ko.tzf.gz" >"$W/models/ko.tzf"; gunzip -c "$m/silero_vad.onnx.gz" >"$W/models/silero_vad.onnx"
+    mkdir -p "$W/bin/src"; cp "$HERE/stt_tinyasr.rs" "$W/bin/src/main.rs"
+    printf '[package]\nname = "stt-tinyasr"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\ntinyasr = { path = "%s" }\n[profile.release]\nlto = "thin"\ncodegen-units = 1\n' "$W/src" >"$W/bin/Cargo.toml"
+    ( cd "$W/bin" && quiet cargo build --release --offline ) ;;
   *) echo "모르는 엔진: $ENGINE"; exit 2 ;;
   esac
   echo "준비 $((SECONDS - t0))초, 모델 $(du -sh "$W/models" | cut -f1)"
@@ -68,6 +79,22 @@ fetch() {
   python3 "$HERE/stt_split.py" "$W/in.wav" "$W/parts"
 }
 
+sample() { # 예비 시험: 예배 녹음 대신 공개 한국어 낭독 음성(정답 글 있음)
+  local u=https://huggingface.co rev="${FLEURS_REV:-}" f want got
+  [ -n "$rev" ] || rev="$(curl -fsSL --retry 3 $u/api/datasets/google/fleurs/revision/main | jq -r .sha)"
+  mkdir -p "$W/fleurs"
+  for f in data/ko_kr/test.tsv data/ko_kr/audio/test.tar.gz; do
+    want="$(curl -fsSL --retry 3 "$u/api/datasets/google/fleurs/tree/$rev/$(dirname $f)" | jq -r --arg f "$f" '.[] | select(.path == $f) | .lfs.oid // .oid')"
+    curl -fsSL --retry 3 -o "$W/fleurs/$(basename $f)" "$u/datasets/google/fleurs/resolve/$rev/$f"
+    got="$W/fleurs/$(basename $f)"
+    if [ "${#want}" = 64 ]; then got="$(sha256sum "$got" | cut -d' ' -f1)"; else got="$(git hash-object --no-filters "$got")"; fi
+    [ -n "$want" ] && [ "$want" = "$got" ] || { echo "::error::$f 해시가 다릅니다."; exit 1; }
+    echo "fleurs@$rev $f $got"
+  done
+  python3 "$HERE/stt_sample.py" "$W/fleurs/test.tsv" "$W/fleurs/test.tar.gz" "$W"
+  sha256sum "$W/in.wav" | cut -d' ' -f1
+}
+
 one() { # 이름 명령… : 한 번 돌려 시간을 재고 out/<이름>/ 에 모은다
   local name="$1" d="$OUT/$1" rc=0 s took; shift; mkdir -p "$d"
   s="$(date +%s.%N)"
@@ -80,6 +107,7 @@ one() { # 이름 명령… : 한 번 돌려 시간을 재고 out/<이름>/ 에 �
   fi
   python3 "$HERE/stt_report.py" "$d" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$W/in.wav")" "$took" \
     | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  [ ! -s "$W/ref.json" ] || python3 "$HERE/stt_cer.py" "$d" "$W/ref.json" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   return "$rc"
 }
 
@@ -95,10 +123,13 @@ run() {
   longhand)
     one longhand-nano "$W/src/target/release/longhand" "$W/models/nano" "${p[@]}" -l ko -t "$T" --json --timings || rc=1
     one longhand-2b "$W/src/target/release/longhand" "$W/models/2b" "${p[@]}" -l ko -t "$T" --json --timings || rc=1 ;;
+  tinyasr)
+    one tinyasr "$W/bin/target/release/stt-tinyasr" "$W/models/ko.tzf" "$W/models/silero_vad.onnx" "$T" - "${p[@]}" || rc=1
+    one tinyasr-bible "$W/bin/target/release/stt-tinyasr" "$W/models/ko.tzf" "$W/models/silero_vad.onnx" "$T" "$HERE/bible_books_ko.txt" "${p[@]}" || rc=1 ;;
   esac
   return "$rc"
 }
 
-upload() { s3 --recursive "$OUT/" "s3://${R2_BUCKET:?}/experiments/${CARD}/"; echo "R2 experiments/${CARD}/ 에 올렸습니다."; }
+upload() { s3 --recursive "$OUT/" "s3://${R2_BUCKET:?}/experiments/${CARD}/${RUN_KIND:-}"; echo "R2 experiments/${CARD}/${RUN_KIND:-} 에 올렸습니다."; }
 
-case "${1:-}" in prepare|fetch|run|upload) "$1" ;; *) echo "사용: $0 prepare|fetch|run|upload"; exit 2 ;; esac
+case "${1:-}" in prepare|fetch|sample|run|upload) "$1" ;; *) echo "사용: $0 prepare|fetch|sample|run|upload"; exit 2 ;; esac

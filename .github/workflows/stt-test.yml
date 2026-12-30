@@ -1,5 +1,5 @@
 name: stt-test
-run-name: "받아쓰기 실험 koasr"
+run-name: "받아쓰기 예비 시험 koasr"
 
 # 실험 전용. 이 브랜치에 올릴 때 한 번 돈다(main 에는 합치지 않는다. 녹음 워크플로는 그대로).
 on:
@@ -19,6 +19,7 @@ jobs:
     env:
       ENGINE: koasr
       CARD: E-symusic-recorder-20261216-1
+      RUN_KIND: fleurs/
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,17 +29,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg >/dev/null
       # R2 비밀값은 받기·올리기 단계에만 준다(남이 만든 엔진이 도는 단계에는 주지 않는다).
-      - name: 녹음 받기
-        env:
-          SRC_KEY: recordings/2026-11-23_0648_20261123-0710-cookietest.mp3
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: bash scripts/stt_test.sh fetch
+      # 예비 시험: 예배 녹음이 7일 뒤 자동 삭제돼 없으므로, 공개 한국어 낭독 음성으로 속도·기본 정확도만 먼저 잰다.
+      # 새 예배 녹음이 생기면 이 단계를 fetch(녹음 받기)로 되돌려 카드 기준으로 본시험을 한다.
+      - name: 예비 시험 음성 만들기
+        run: bash scripts/stt_test.sh sample
       - name: 엔진·모델 준비
         run: bash scripts/stt_test.sh prepare
       - name: 받아쓰기
